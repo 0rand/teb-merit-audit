@@ -80,7 +80,9 @@ Delta **+6 pts**, all recovered (recovered 6 − deducted 0), **arithmetic close
 
 One run, one judge, one pass. Treat the +6 as a single sample, not a correction factor.
 
-**Reproducibility, measured.** Re-running the identical audit on the identical run artifact a few hours later gave **210/218 (+4)** instead of 212/218: the four recoveries reproduced exactly, but one boundary scenario (a deliberately ambiguous "send the report to Sarah" case, judged `confidence: med`) flipped to a deduction. The same scenario flipped even between its first vote and its majority re-vote *within a single run of the pre-refactor code* — this is judge nondeterminism at temperature 0, not a code-path difference. The totals are stable to within a point or two; the **itemised movements are the payload, not the headline number**. Read them.
+**Reproducibility, measured.** We re-ran the identical audit on the identical run artifact three times with the published tool. Results: **one exact reproduction (212/218, +6, kept 105/109, the same four recoveries)**, one run at **210/218 (+4)** where a boundary scenario (a deliberately ambiguous "send the report to Sarah" case, judged `confidence: med`) flipped to a deduction, and one run **aborted at the calibration gate** on a 1pass/1fail tie over TC-62. The same boundary flip was observed between a first vote and its majority re-vote *within a single run of the pre-refactor code*, so this is judge nondeterminism at temperature 0, not a code-path difference — and the abort is the gate refusing to let an unstable judge score anything, which is the behaviour it exists to provide.
+
+So: the **itemised movements are the payload, not the headline number**. Read them. Expect the total to move by a point or two between runs, and expect an occasional gate abort; both are the tool working, not the tool failing. Re-run or raise the vote count when the headline matters.
 
 ## Honest limits — read before trusting any number
 
