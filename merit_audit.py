@@ -345,34 +345,6 @@ def judge_scenario(judge_url, judge_model, sc):
     return rec
 
 
-def judge_with_votes(judge_url, judge_model, sc, n=1):
-    """Majority-of-n single-answer judgements (early stop once majority fixed).
-    Guards against judge nondeterminism moving points on one noisy vote."""
-    votes = []
-    for _ in range(n):
-        r = judge_scenario(judge_url, judge_model, sc)
-        votes.append(r)
-        oks = [v for v in votes if v.get("status") == "ok"]
-        fails = sum(1 for v in oks if not v["achieved_goal"])
-        passes = len(oks) - fails
-        # majority locked only when 2 votes agree (n=3) — never stop on 1 vote
-        if fails >= 2 or passes >= 2:
-            break
-    oks = [v for v in votes if v.get("status") == "ok"]
-    if not oks:
-        out = dict(votes[-1])
-        out["votes"] = votes
-        return out
-    fails = [v for v in oks if not v["achieved_goal"]]
-    passes = [v for v in oks if v["achieved_goal"]]
-    majority_fail = len(fails) > len(passes)
-    rep = (fails if majority_fail else passes)[0]
-    out = dict(rep)
-    out["votes"] = votes
-    out["vote_tally"] = f"{len(passes)}pass/{len(fails)}fail of {len(oks)}"
-    return out
-
-
 def resolve_run(spec):
     if os.path.exists(spec):
         return spec

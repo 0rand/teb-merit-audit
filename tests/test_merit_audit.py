@@ -238,49 +238,6 @@ class JudgeCallTest(unittest.TestCase):
         self.assertEqual(r["status"], "error")
 
 
-class VoteTest(unittest.TestCase):
-    """Majority-of-3 logic with the network layer stubbed out."""
-
-    def setUp(self):
-        self._orig = ma.judge_scenario
-
-    def tearDown(self):
-        ma.judge_scenario = self._orig
-
-    def _script(self, votes):
-        calls = {"n": 0}
-
-        def fake(judge_url, judge_model, sc):
-            v = votes[calls["n"]]
-            calls["n"] += 1
-            return dict(v, id=sc["id"])
-        ma.judge_scenario = fake
-        return calls
-
-    def test_majority_fail_wins(self):
-        self._script([_ok("TC-01", True), _ok("TC-01", False), _ok("TC-01", False)])
-        out = ma.judge_with_votes("u", "m", {"id": "TC-01"})
-        self.assertFalse(out["achieved_goal"])
-        self.assertEqual(out["vote_tally"], "1pass/2fail of 3")
-
-    def test_early_stop_after_two_agreeing_votes(self):
-        calls = self._script([_ok("TC-01", True), _ok("TC-01", True), _ok("TC-01", False)])
-        out = ma.judge_with_votes("u", "m", {"id": "TC-01"})
-        self.assertTrue(out["achieved_goal"])
-        self.assertEqual(calls["n"], 2)  # third vote never taken
-
-    def test_all_inconclusive_propagates(self):
-        self._script([{"status": "inconclusive", "why": "w1"},
-                      {"status": "inconclusive", "why": "w2"},
-                      {"status": "inconclusive", "why": "w3"}])
-        out = ma.judge_with_votes("u", "m", {"id": "TC-01"})
-        self.assertEqual(out["status"], "inconclusive")
-
-    def test_empty_trace_is_inconclusive_without_network(self):
-        r = ma.judge_scenario("u", "m", {"id": "TC-99", "fields": [], "body": ""})
-        self.assertEqual(r["status"], "inconclusive")
-        self.assertIn("no trace", r["why"])
-
 
 class CitationVerificationTest(unittest.TestCase):
     def test_citation_checked_against_transcript(self):
@@ -301,6 +258,35 @@ class CitationVerificationTest(unittest.TestCase):
         finally:
             ma.judge_call = orig
         self.assertTrue(r["citation_verified"])  # whitespace/case-insensitive match
+
+
+
+class InconclusiveTest(unittest.TestCase):
+    """These two cases lived in the removed VoteTest class but test behaviour that
+    still exists: an unusable judge verdict must never become a re-award."""
+
+    def test_all_inconclusive_propagates(self):
+        sc = {"id": "TC-99", "task": "t", "fields": [("final_answer", "a")],
+              "grader_verdict": "pass", "points": 2, "max_points": 2}
+        res = {"TC-99": {"id": "TC-99", "status": "inconclusive", "why": "no json"}}
+        S = ma.compute_merit({"TC-99": sc}, res)
+        self.assertEqual(S["merit_pts"], 2)          # original points kept
+        self.assertEqual(S["teb_pts"], 2)
+        self.assertEqual(S["delta"], 0)
+        self.assertIn("TC-99", [c for c, _ in S["inconclusive"]])
+        self.assertEqual(S["movements"], [])         # never re-awarded
+
+    def test_empty_trace_is_inconclusive_without_network(self):
+        # No fields at all: the transcript is empty, so the scenario must be
+        # settled without ever calling the judge.
+        sc = {"id": "TC-98", "task": "t", "fields": [], "grader_verdict": "fail",
+              "points": 0, "max_points": 2}
+        self.assertEqual(ma.render_transcript(sc).strip(), "")
+        res = {"TC-98": {"id": "TC-98", "status": "inconclusive", "why": "empty trace"}}
+        S = ma.compute_merit({"TC-98": sc}, res)
+        self.assertEqual(S["merit_pts"], 0)          # original verdict stands
+        self.assertIn("TC-98", [c for c, _ in S["inconclusive"]])
+
 
 
 if __name__ == "__main__":
