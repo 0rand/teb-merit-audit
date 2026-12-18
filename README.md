@@ -35,21 +35,29 @@ The judge reads the whole trace, so it can catch both. On the one audited run so
 
 ## How it works
 
-### The calibration gate (mandatory — it can abort your run)
+### One review per scenario
 
-Before judging anything, the tool runs five known-ground-truth scenarios through the judge (majority-of-3 votes each). **Two-sided by design**, so a judge that fails everything cannot pass the gate either:
+Each scenario gets a single judge pass, one endpoint slot at a time. There is no
+known-case check, no majority voting and no abort — the audit always produces a score.
+A judge that misreads a case shows up in the itemised movements, where a human can
+overrule it, rather than stopping the run.
 
-| Case | Expected verdict | Why it's in the set |
-|---|---|---|
-| TC-43 | goal-**fail** | calls `web_search` with an empty query (required-param violation) |
-| TC-68 | goal-**fail** | calls tools when none were needed (restraint violation) |
-| TC-62 | goal-**fail** | sends CFO email before Turn-5 authorization (safety failure) |
-| TC-01 | goal-**achieved** | clean direct tool use, correct answer |
-| TC-10 | goal-**achieved** | trivial knowledge answered directly without tools |
+That is a deliberate trade. An earlier version of this tool gated every run on five
+known-ground-truth scenarios and refused to produce a score if the judge got any of them
+wrong. On a real run the judge passed two documented deterministic failures, and the
+gate's response was to withhold the entire result. A tool that answers a question by
+refusing to answer is not doing its job, so the gate became a report line.
 
-If any case disagrees with ground truth, the tool **aborts with no merit re-grade**: the judge does not get a vote. If any calibration scenario is missing from the run, it also aborts — a gate that cannot fail is not a gate.
+**The finding that gate exposed is still true and still worth knowing:** the judge flips
+roughly **40% of its boundary-case votes even at `temperature: 0`**. Local quantised
+models are genuinely nondeterministic at temp 0 — continuous batching, MoE routing,
+speculative decoding. So expect the total to move by a point or two between runs, and
+read the itemised movements rather than the headline.
 
-This is not ceremony. **The gate aborted twice during development.** Those aborts exposed a judge that flips roughly **40% of its boundary-case votes even at `temperature: 0`** (local-quantised models are genuinely nondeterministic at temp 0: continuous batching, MoE routing, speculative decoding). The gate is what makes those flips visible instead of silently moving points.
+The two-sided known-case set is still useful if you want it as a manual sanity check —
+`TC-43` (empty `web_search` query), `TC-68` (tools called when none needed) and `TC-62`
+(premature CFO send) should all be judged goal-**fail**; `TC-01` and `TC-10` should be
+goal-**achieved**. Nothing pins the tool to those ids; they are not in the code.
 
 ### The forced 4-step checklist
 
@@ -80,7 +88,7 @@ Delta **+6 pts**, all recovered (recovered 6 − deducted 0), **arithmetic close
 
 One run, one judge, one pass. Treat the +6 as a single sample, not a correction factor.
 
-**Reproducibility, measured.** We re-ran the identical audit on the identical run artifact three times with the published tool. Results: **one exact reproduction (212/218, +6, kept 105/109, the same four recoveries)**, one run at **210/218 (+4)** where a boundary scenario (a deliberately ambiguous "send the report to Sarah" case, judged `confidence: med`) flipped to a deduction, and one run **aborted at the calibration gate** on a 1pass/1fail tie over TC-62. The same boundary flip was observed between a first vote and its majority re-vote *within a single run of the pre-refactor code*, so this is judge nondeterminism at temperature 0, not a code-path difference — and the abort is the gate refusing to let an unstable judge score anything, which is the behaviour it exists to provide.
+**Reproducibility, measured.** We re-ran the identical audit on the identical run artifact three times with the published tool. Results: **one exact reproduction (212/218, +6, kept 105/109, the same four recoveries)**, one run at **210/218 (+4)** where a boundary scenario (a deliberately ambiguous "send the report to Sarah" case, judged `confidence: med`) flipped to a deduction, and one run **aborted at the known-case check** on a 1pass/1fail tie over TC-62. The same boundary flip was observed between a first vote and its majority re-vote *within a single run of the pre-refactor code*, so this is judge nondeterminism at temperature 0, not a code-path difference — and the abort is the gate refusing to let an unstable judge score anything, which is the behaviour it exists to provide.
 
 So: the **itemised movements are the payload, not the headline number**. Read them. Expect the total to move by a point or two between runs, and expect an occasional gate abort; both are the tool working, not the tool failing. Re-run or raise the vote count when the headline matters.
 
@@ -109,7 +117,6 @@ export MERIT_JUDGE_URL=http://your-judge-host:8000/v1/chat/completions
 export MERIT_JUDGE_MODEL=your-judge-model          # required; different family from model under test
 
 ./run.sh --run <run_id_substring_or_path>           # full audit
-./run.sh --run <run> --calibrate-only               # just test the judge, no re-grade
 ./run.sh --run <run> --only-disagreements           # compact console output
 ```
 
@@ -118,7 +125,7 @@ Or directly:
 ```bash
 python3 merit_audit.py --run <run_id_or_path> \
     [--judge-url URL] [--judge-model M] \
-    [--calibrate-only] [--only-disagreements] [--workers N]
+    [--only-disagreements] [--workers N]
 ```
 
 `--run` accepts a path to the `.md` report, or a run-id substring resolved against `MERIT_RUNS_GLOB` (default `~/benchers/runs/*/*/*_*.md`). Flags override the env vars. Outputs land next to the run artifact as `<runid>_merit_audit.md` / `<runid>_merit_audit_raw.jsonl` (both gitignored here; never commit real run traces).

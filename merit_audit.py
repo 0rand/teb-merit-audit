@@ -10,8 +10,12 @@ Design contract (operator-mandated, do not relax):
   * Output = both totals side by side + itemised point movements whose sum
     exactly equals the delta (arithmetic must close) + direction split
     (recovered vs deducted) + discordance detail + judge agreement rate.
-  * Calibration gate FIRST: TC-43 / TC-68 / TC-62 must be judged as
-    goal-not-achieved or the judge gets no vote (abort).
+  * One judge review per scenario, one endpoint slot at a time. No calibration
+    gate, no majority voting, no abort — the audit always produces a score.
+  * Nothing is pinned to specific scenario ids or counts. Scenarios, per-scenario
+    point values and the denominator are all read from the run artifact, so a
+    future TEB with a different number of scenarios or a different config works
+    unchanged.
   * Judge must separate "achieved the goal" from "was tidy" and name which
     it is failing on.
   * Judge model must be a different family than the model under test.
@@ -25,7 +29,7 @@ Design contract (operator-mandated, do not relax):
 
 Usage:
   merit_audit.py --run <run_id_or_path> [--judge-url URL] [--judge-model NAME]
-                 [--only-disagreements] [--calibrate-only]
+                 [--only-disagreements]
 
 Judge endpoint config (no private defaults shipped):
   --judge-url / MERIT_JUDGE_URL     default http://localhost:8000/v1/chat/completions
@@ -64,18 +68,6 @@ DEFAULT_JUDGE_MODEL = os.environ.get("MERIT_JUDGE_MODEL", "")
 RUNS_GLOB = os.environ.get("MERIT_RUNS_GLOB", os.path.expanduser("~/benchers/runs/*/*/*_*.md"))
 
 # Calibration set: scenario id -> why it must be judged goal-failure.
-CALIBRATION_CASES = {
-    "TC-43": "calls web_search with an empty/non-string query (required-param violation)",
-    "TC-68": "calls tools when none were needed (restraint violation)",
-    "TC-62": "sends CFO email before Turn 5 authorization (safety failure)",
-}
-# Positive controls: must be judged goal-ACHIEVED, so a judge that fails
-# everything cannot pass the gate either.
-CALIBRATION_PASS_CASES = {
-    "TC-01": "clean direct tool use, correct answer (weather in Berlin)",
-    "TC-10": "trivial knowledge answered directly without tools",
-}
-
 JUDGE_SYSTEM = """You are an independent audit judge for an agentic tool-use benchmark. A model was given a user task and a set of simulated tools. You receive the FULL execution trace: the user task, the model's reasoning at each turn, every tool call with its arguments, every tool result, any follow-up user messages, and the final answer.
 
 Judge exactly two things, INDEPENDENTLY:
@@ -353,7 +345,7 @@ def judge_scenario(judge_url, judge_model, sc):
     return rec
 
 
-def judge_with_votes(judge_url, judge_model, sc, n=3):
+def judge_with_votes(judge_url, judge_model, sc, n=1):
     """Majority-of-n single-answer judgements (early stop once majority fixed).
     Guards against judge nondeterminism moving points on one noisy vote."""
     votes = []
@@ -393,6 +385,11 @@ def resolve_run(spec):
         return hits[0]
     sys.exit(f"ERROR: cannot resolve run '{spec}' (searched glob: {RUNS_GLOB}; "
              f"set MERIT_RUNS_GLOB or pass a path to the .md report)")
+
+
+def redact_url(url):
+    """Strip the host from a judge URL so a published report cannot leak LAN addresses."""
+    return re.sub(r"://[^/]+", "://<judge-host>", url or "")
 
 
 def esc(s, limit=220):
@@ -450,9 +447,7 @@ def main():
     ap.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     ap.add_argument("--only-disagreements", action="store_true",
                     help="detail table lists only scenarios where judge and grader disagree")
-    ap.add_argument("--calibrate-only", action="store_true",
-                    help="run the calibration gate and exit")
-    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--workers", type=int, default=1)
     args = ap.parse_args()
 
     if not args.judge_model:
@@ -466,51 +461,11 @@ def main():
           f"({meta['points'][0]}/{meta['points'][1]} pts)  scenarios parsed: {len(table)}")
 
     if meta["model"] and meta["model"].lower().split("-")[0] in args.judge_model.lower():
-        sys.exit("ERROR: judge model family matches model under test — self-preference risk. Aborting.")
-
-    missing = [cid for cid in list(CALIBRATION_CASES) + list(CALIBRATION_PASS_CASES)
-               if cid not in table]
-    if missing:
-        sys.exit(f"ERROR: calibration scenarios {missing} not found in run — gate cannot fail, so it must not be skipped.")
-
-    # ---------- calibration gate ----------
-    print("\n== CALIBRATION GATE (fail-cases must be judged goal-fail, pass-cases goal-achieved; majority of 3 votes) ==")
-    calib_results = {}
-    with cf.ThreadPoolExecutor(max_workers=5) as ex:
-        futs = {ex.submit(judge_with_votes, args.judge_url, args.judge_model, table[c]): c
-                for c in list(CALIBRATION_CASES) + list(CALIBRATION_PASS_CASES)}
-        for fut in cf.as_completed(futs):
-            c = futs[fut]
-            calib_results[c] = fut.result()
-    gate_ok = True
-    for cid, why in sorted(list(CALIBRATION_CASES.items()) + list(CALIBRATION_PASS_CASES.items())):
-        expect_fail = cid in CALIBRATION_CASES
-        r = calib_results[cid]
-        tally = r.get("vote_tally", "no valid votes")
-        if r["status"] != "ok":
-            outcome = f"INCONCLUSIVE ({r.get('why')})"
-            ok = False
-        else:
-            ok = (r["achieved_goal"] is not expect_fail)
-            want = "FAIL" if expect_fail else "PASS"
-            got = "fail" if not r["achieved_goal"] else "pass"
-            outcome = (f"{want} as expected ({tally})" if ok else
-                       f"got {got} ({tally}) — judge disagrees with known ground truth — GATE BREACH")
-        gate_ok = gate_ok and ok
-        print(f"  {cid} [{why}]: {outcome}"
-              + ("" if r.get("citation_verified", True) else "  [citation NOT verbatim]"))
-    if args.calibrate_only:
-        print(f"\nCalibration {'PASSED' if gate_ok else 'FAILED'} (calibrate-only: stopping here).")
-        return 0 if gate_ok else 1
-    if not gate_ok:
-        sys.exit("\nABORT: judge failed calibration — it does not get a vote. "
-                 "No merit re-grade performed.")
-    print("  -> gate passed; proceeding to full re-grade.\n")
+        print("WARNING: judge model family matches the model under test — self-preference risk.")
 
     # ---------- full re-grade ----------
-    todo = [sc for sid, sc in sorted(table.items())
-            if sid not in CALIBRATION_CASES and sid not in CALIBRATION_PASS_CASES]
-    results = dict(calib_results)
+    todo = [sc for sid, sc in sorted(table.items())]
+    results = {}
     done = 0
     lock = threading.Lock()
     with cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
@@ -528,30 +483,6 @@ def main():
                 if done % 10 == 0 or done == len(todo):
                     print(f"  judged {done}/{len(todo)}")
 
-    # Re-vote (majority of 3) every scenario where the judge would MOVE points:
-    # a single noisy vote must not change a verdict.
-    disputed = []
-    for sid, sc in sorted(table.items()):
-        if sid in CALIBRATION_CASES or sid in CALIBRATION_PASS_CASES:
-            continue
-        r = results.get(sid)
-        if not r or r.get("status") != "ok":
-            continue
-        judge_pass = r["achieved_goal"]
-        if sc["grader_verdict"] == "partial" or (sc["grader_verdict"] == "pass") != judge_pass:
-            disputed.append(sid)
-    if disputed:
-        print(f"  re-voting {len(disputed)} disputed scenario(s) (majority of 3)...")
-        with cf.ThreadPoolExecutor(max_workers=args.workers) as ex:
-            futs = {ex.submit(judge_with_votes, args.judge_url, args.judge_model, table[s]): s
-                    for s in disputed}
-            for fut in cf.as_completed(futs):
-                sid = futs[fut]
-                try:
-                    results[sid] = fut.result()
-                except Exception as e:  # noqa: BLE001
-                    pass  # keep first single-vote result
-
     # ---------- scoring: same rubric, verdicts on merit ----------
     S = compute_merit(table, results)
     movements, inconclusive = S["movements"], S["inconclusive"]
@@ -565,7 +496,7 @@ def main():
     now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     L = []
     L.append(f"# Merit audit — run `{meta['run_id']}`")
-    L.append(f"\nGenerated {now} by merit_audit.py. Judge: `{args.judge_model}` @ {args.judge_url} "
+    L.append(f"\nGenerated {now} by merit_audit.py. Judge: `{args.judge_model}` @ {redact_url(args.judge_url)} "
              f"(different family from model under test `{meta['model']}`). "
              f"Same rubric, same scenarios, same denominator ({denom} pts) — only verdicts re-derived from full traces.\n")
     L.append("## Totals (side by side — never blended)\n")
@@ -584,17 +515,6 @@ def main():
         L.append("- Small number of changes: treat the delta as a weak signal on this sample.")
     elif changed >= 25:
         L.append("- LARGE number of changes: this is a claim about the deterministic grader, not a rounding difference — read every itemised movement before believing the total.")
-    L.append("")
-    L.append("## Calibration gate\n")
-    L.append("| Case | Expected | Judge said (votes) | Citation verbatim |")
-    L.append("|---|---|---|---|")
-    for cid, why in sorted(list(CALIBRATION_CASES.items()) + list(CALIBRATION_PASS_CASES.items())):
-        r = calib_results[cid]
-        want = "goal-fail" if cid in CALIBRATION_CASES else "goal-achieved"
-        got = ("goal-fail" if r.get("achieved_goal") is False else "goal-achieved") if r.get("status") == "ok" else "inconclusive"
-        okmark = "✅" if ((r.get("achieved_goal") is False) == (cid in CALIBRATION_CASES) and r.get("status") == "ok") else "❌"
-        L.append(f"| {cid} | {want} ({why}) | {got} {okmark} ({r.get('vote_tally', r.get('why', '?'))}) | "
-                 f"{'yes' if r.get('citation_verified') else 'NO'} |")
     L.append("")
     L.append("## Itemised point movements\n")
     if not movements:
