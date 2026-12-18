@@ -1,0 +1,6 @@
+# No required dependencies — Python 3 standard library only.
+# Judge HTTP calls use urllib.request by default. If the `requests` package
+# happens to be installed it is used instead (same behaviour); installing it
+# is optional:
+#
+# requests>=2.28  # optional

@@ -1,0 +1,14 @@
+# audit outputs (generated next to run artifacts — never commit)
+*_merit_audit.md
+*_merit_audit_raw.jsonl
+
+# real TEB run artifacts (contain operator prompts/traces — never commit)
+runs/
+*.run.md
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
