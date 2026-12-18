@@ -78,7 +78,9 @@ This checklist took judge stability from roughly **60% agreement to 20/20 unanim
 
 Delta **+6 pts**, all recovered (recovered 6 − deducted 0), **arithmetic closes** (sum of itemised movements equals the reported delta). The judge **kept 105/109 verdicts (96.3%)** and changed 4 — four scenarios where the trace showed the work was genuinely done but the deterministic grader's pattern didn't match. Zero inconclusive.
 
-One run. Treat the +6 as a single sample, not a correction factor.
+One run, one judge, one pass. Treat the +6 as a single sample, not a correction factor.
+
+**Reproducibility, measured.** Re-running the identical audit on the identical run artifact a few hours later gave **210/218 (+4)** instead of 212/218: the four recoveries reproduced exactly, but one boundary scenario (a deliberately ambiguous "send the report to Sarah" case, judged `confidence: med`) flipped to a deduction. The same scenario flipped even between its first vote and its majority re-vote *within a single run of the pre-refactor code* — this is judge nondeterminism at temperature 0, not a code-path difference. The totals are stable to within a point or two; the **itemised movements are the payload, not the headline number**. Read them.
 
 ## Honest limits — read before trusting any number
 
@@ -98,6 +100,9 @@ One run. Treat the +6 as a single sample, not a correction factor.
 ## Usage
 
 ```bash
+# Judge endpoint: any OpenAI-compatible /v1/chat/completions server.
+# Default if unset: http://localhost:8000/v1/chat/completions (placeholder —
+# no private infrastructure is baked in; point it at your own judge).
 export MERIT_JUDGE_URL=http://your-judge-host:8000/v1/chat/completions
 export MERIT_JUDGE_MODEL=your-judge-model          # required; different family from model under test
 
